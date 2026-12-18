@@ -191,8 +191,3 @@ export function ScanUpload({ onScanned }: Props) {
     </div>
   )
 }
-
-      </button>
-    </div>
-  )
-}
