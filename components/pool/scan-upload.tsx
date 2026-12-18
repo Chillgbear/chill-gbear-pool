@@ -1,169 +1,197 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { ImageUp, Loader2, ScanLine } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ImagePlus, Loader2, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
-import { newPrizeId, poolDraftStore, type PoolDraft } from '@/lib/pool-input-store'
-import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 
-const MAX_RAW_BYTES = 4 * 1024 * 1024
-
-function readAsDataUrl(file: Blob) {
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
-}
-
-async function prepareImage(file: File) {
-  if (file.size <= MAX_RAW_BYTES && /image\/(png|jpe?g|webp)/.test(file.type)) return readAsDataUrl(file)
-
-  // Only oversized or unusual formats are re-encoded, keeping up to 2560px so small text stays legible.
-  const bitmap = await createImageBitmap(file)
-  const scale = Math.min(1, 2560 / Math.max(bitmap.width, bitmap.height))
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.round(bitmap.width * scale)
-  canvas.height = Math.round(bitmap.height * scale)
-  canvas.getContext('2d')?.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  return canvas.toDataURL('image/jpeg', 0.92)
-}
-
-type ScanResult = {
+export type ScannedPoolData = {
   total: number | null
   remaining: number | null
+  sold: number | null
   pricePerDraw: number | null
-  prizes: { name: string; remaining: number; rawPriceHKD: number; psa10PriceHKD: number }[]
+  prizes: {
+    name: string
+    remaining: number
+    rawPriceHKD: number
+    psa10PriceHKD: number
+  }[]
   notes: string
 }
 
-function applyResult(result: ScanResult) {
-  const aiFields: PoolDraft['aiFields'] = []
-  poolDraftStore.set((d) => {
-    const next: PoolDraft = { ...d, source: 'AI 截圖識別' }
-    if (result.total !== null) {
-      next.total = String(result.total)
-      aiFields.push('total')
+type Props = {
+  onScanned: (data: ScannedPoolData) => void
+}
+
+async function compressImageToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    const objectUrl = URL.createObjectURL(file)
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl)
+      const MAX_DIM = 1600
+      let { width, height } = img
+      if (width > MAX_DIM || height > MAX_DIM) {
+        if (width > height) {
+          height = Math.round((height * MAX_DIM) / width)
+          width = MAX_DIM
+        } else {
+          width = Math.round((width * MAX_DIM) / height)
+          height = MAX_DIM
+        }
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        reject(new Error('Canvas not supported'))
+        return
+      }
+      ctx.fillStyle = '#FFFFFF'
+      ctx.fillRect(0, 0, width, height)
+      ctx.drawImage(img, 0, 0, width, height)
+      resolve(canvas.toDataURL('image/jpeg', 0.85))
     }
-    if (result.remaining !== null) {
-      next.left = String(result.remaining)
-      aiFields.push('left')
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl)
+      reject(new Error('圖片讀取失敗'))
     }
-    if (result.pricePerDraw !== null) {
-      next.price = String(result.pricePerDraw)
-      aiFields.push('price')
-    }
-    if (result.prizes.length > 0) {
-      next.prizes = result.prizes.map((p) => ({
-        id: newPrizeId(),
-        name: p.name,
-        raw: p.rawPriceHKD ? String(p.rawPriceHKD) : '',
-        psa10: p.psa10PriceHKD ? String(p.psa10PriceHKD) : '',
-        remaining: String(p.remaining),
-        ai: true,
-      }))
-    }
-    next.aiFields = aiFields
-    return next
+    img.src = objectUrl
   })
 }
 
-export function ScanUpload() {
+export function ScanUpload({ onScanned }: Props) {
   const inputRef = useRef<HTMLInputElement>(null)
-  const [dragging, setDragging] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
+  const [dragOver, setDragOver] = useState(false)
 
-  async function handleFile(file: File | undefined | null) {
-    if (!file || busy) return
-    if (!file.type.startsWith('image/')) {
-      toast.error('請上傳圖片檔')
-      return
-    }
-    setBusy(true)
-    try {
-      const image = await prepareImage(file)
-      setPreview(image)
-      const res = await fetch('/api/scan-pool', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image }),
-      })
-      const data = await res.json()
-      if (!res.ok) throw new Error(data.error ?? 'AI 識別失敗')
-      applyResult(data.result as ScanResult)
-      toast.success('AI 已自動填表，請核對黃框數字', { description: data.result.notes || undefined })
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'AI 識別失敗')
-    } finally {
-      setBusy(false)
-    }
-  }
+  const handleFile = useCallback(
+    async (file: File) => {
+      if (!file.type.startsWith('image/')) {
+        toast.error('請上傳 PNG / JPG / WEBP 圖片')
+        return
+      }
+      setLoading(true)
+      try {
+        const compressedDataUrl = await compressImageToDataUrl(file)
+        setPreview(compressedDataUrl)
 
-  const handleFileRef = useRef(handleFile)
-  handleFileRef.current = handleFile
+        const res = await fetch('/api/scan-pool', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ image: compressedDataUrl }),
+        })
+
+        const rawText = await res.text()
+        let payload: { result?: ScannedPoolData; error?: string; model?: string } = {}
+        try {
+          payload = JSON.parse(rawText)
+        } catch {
+          throw new Error(res.status === 413 ? '圖片太大，請裁剪後再試' : '伺服器回應異常，請稍後再試')
+        }
+
+        if (!res.ok || !payload.result) {
+          throw new Error(payload.error || 'AI 識別失敗，請稍後再試或手動填表')
+        }
+
+        onScanned(payload.result)
+        toast.success('AI 已自動填表，請核對數字！')
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'AI 識別失敗，請稍後再試')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [onScanned],
+  )
 
   useEffect(() => {
-    function onPaste(event: ClipboardEvent) {
-      const item = Array.from(event.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'))
-      if (!item) return
-      event.preventDefault()
-      handleFileRef.current(item.getAsFile())
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items
+      if (!items) return
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile()
+          if (file) {
+            e.preventDefault()
+            void handleFile(file)
+            break
+          }
+        }
+      }
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [])
+  }, [handleFile])
 
   return (
     <div
       onDragOver={(e) => {
         e.preventDefault()
-        setDragging(true)
+        setDragOver(true)
       }}
-      onDragLeave={() => setDragging(false)}
+      onDragLeave={() => setDragOver(false)}
       onDrop={(e) => {
         e.preventDefault()
-        setDragging(false)
-        handleFile(e.dataTransfer.files?.[0])
+        setDragOver(false)
+        const file = e.dataTransfer.files?.[0]
+        if (file) void handleFile(file)
       }}
-      className={cn(
-        'flex items-center gap-4 rounded-xl border border-dashed p-4 transition-colors',
-        dragging ? 'border-steel bg-ice' : 'border-steel/40 bg-ice/50',
-      )}
+      className={`flex items-center justify-between gap-3 rounded-xl border-2 border-dashed p-3.5 transition-colors ${
+        dragOver ? 'border-navy bg-navy/5' : 'border-border bg-muted/40'
+      }`}
     >
-      <span className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-card text-steel">
+      <div className="flex items-center gap-3">
         {preview ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={preview} alt="已上傳嘅抽池截圖" className="size-full object-cover" />
+          <img src={preview} alt="已上傳抽池截圖" className="size-12 rounded-lg border border-border object-cover" />
         ) : (
-          <ImageUp className="size-5" aria-hidden="true" />
+          <div className="flex size-12 shrink-0 items-center justify-center rounded-lg bg-navy/10 text-navy">
+            <Sparkles className="size-5" />
+          </div>
         )}
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="text-sm font-medium">📸 上傳抽池截圖，AI 自動填表</p>
-        <p className="text-xs text-muted-foreground">拖放圖片、手機影相，或者 Ctrl+V 貼上截圖。</p>
+        <div className="text-xs">
+          <p className="font-semibold text-foreground">上傳抽池截圖，AI 自動填表</p>
+          <p className="mt-0.5 text-muted-foreground">拖放圖片、手機影相，或者 Ctrl+V 貼上截圖。</p>
+        </div>
       </div>
+
       <input
         ref={inputRef}
         type="file"
         accept="image/*"
-        className="sr-only"
-        tabIndex={-1}
-        aria-hidden="true"
+        className="hidden"
         onChange={(e) => {
-          handleFile(e.target.files?.[0])
+          const file = e.target.files?.[0]
+          if (file) void handleFile(file)
           e.target.value = ''
         }}
       />
-      <button
+
+      <Button
         type="button"
-        disabled={busy}
+        size="sm"
+        disabled={loading}
         onClick={() => inputRef.current?.click()}
-        className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-navy px-4 text-xs font-medium text-navy-foreground disabled:opacity-70"
+        className="shrink-0 bg-navy text-white hover:bg-navy/90"
       >
-        {busy ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : <ScanLine className="size-3.5" aria-hidden="true" />}
-        {busy ? '識別中…' : '揀圖／影相'}
+        {loading ? (
+          <>
+            <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+            識別中...
+          </>
+        ) : (
+          <>
+            <ImagePlus className="mr-1.5 size-3.5" />
+            揀圖 / 影相
+          </>
+        )}
+      </Button>
+    </div>
+  )
+}
+
       </button>
     </div>
   )
