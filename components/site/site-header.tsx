@@ -5,12 +5,9 @@ import { usePathname } from 'next/navigation'
 import { Camera as Instagram } from 'lucide-react'
 import { IG_PROFILE_URL } from '@/lib/shop-data'
 import { cn } from '@/lib/utils'
-import { CartSheet } from './cart-sheet'
 
 const links = [
-  { href: '/', zh: '卡店', en: 'SHOP' },
-  { href: '/buyback', zh: '收卡', en: 'BUYBACK' },
-  { href: '/pool', zh: '計池', en: 'POOL' },
+  { href: '/', zh: '計池', en: 'POOL' },
   { href: '/live', zh: '即時', en: 'LIVE' },
 ]
 
@@ -50,12 +47,11 @@ export function SiteHeader() {
             href={IG_PROFILE_URL}
             target="_blank"
             rel="noreferrer"
-            className="flex size-9 items-center justify-center rounded-full border border-border bg-card text-muted-foreground transition-colors hover:text-foreground"
+            className="flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
-            <Instagram className="size-4" aria-hidden="true" />
-            <span className="sr-only">Instagram @chill.gbear</span>
+            <Instagram className="size-3.5" aria-hidden="true" />
+            <span>@chill.gbear</span>
           </a>
-          <CartSheet />
         </div>
       </div>
 
